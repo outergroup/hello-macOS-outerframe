@@ -26,7 +26,6 @@ private final class HelloWorldStaticHandler: NSObject, OuterframeHostDelegate {
     private let subtitleLayer = CATextLayer()
     private var didRegisterLayer = false
     private var currentSize = CGSize(width: 800, height: 600)
-    private var currentHeaderHeight: CGFloat = 0
 
     init(outerframeHost: OuterframeHost, appConnection: OuterframeAppConnection) {
         self.outerframeHost = outerframeHost
@@ -46,9 +45,8 @@ private final class HelloWorldStaticHandler: NSObject, OuterframeHostDelegate {
                                      proxyPassword: arguments.proxy?.password)
             appearance = arguments.appearance ?? NSAppearance.currentDrawing()
 
-            let metrics = Self.contentMetrics(from: arguments.contentShape)
-            currentSize = metrics.size
-            currentHeaderHeight = metrics.headerHeight
+            currentSize = CGSize(width: arguments.contentWidth ?? 800,
+                                 height: arguments.contentHeight ?? 600)
             configureLayersIfNeeded()
             updateLayout()
             updateColors()
@@ -70,10 +68,6 @@ private final class HelloWorldStaticHandler: NSObject, OuterframeHostDelegate {
         case .systemAppearanceUpdate(let appearance):
             self.appearance = appearance
             updateColors()
-
-        case .headerMetricsUpdate(let headerHeight):
-            currentHeaderHeight = headerHeight
-            updateLayout()
 
         case .shutdown:
             retainedSelf = nil
@@ -127,17 +121,16 @@ private final class HelloWorldStaticHandler: NSObject, OuterframeHostDelegate {
 
     private func updateLayout() {
         let width = max(currentSize.width, 1)
-        let rootHeight = max(currentSize.height, 1)
-        let contentHeight = max(rootHeight - currentHeaderHeight, 1)
+        let height = max(currentSize.height, 1)
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
-        rootLayer.frame = CGRect(x: 0, y: 0, width: width, height: rootHeight)
+        rootLayer.frame = CGRect(x: 0, y: 0, width: width, height: height)
 
         let horizontalPadding = min(max(width * 0.1, 24), 80)
         titleLayer.frame = CGRect(x: horizontalPadding,
-                                  y: contentHeight * 0.5,
+                                  y: height * 0.5,
                                   width: width - (horizontalPadding * 2),
                                   height: 44)
         subtitleLayer.frame = CGRect(x: horizontalPadding,
@@ -163,14 +156,4 @@ private final class HelloWorldStaticHandler: NSObject, OuterframeHostDelegate {
         didRegisterLayer = true
     }
 
-    private static func contentMetrics(from shape: ContentShape?) -> (size: CGSize, headerHeight: CGFloat) {
-        switch shape {
-        case .rectangle(let width, let height):
-            return (CGSize(width: width, height: height), 0)
-        case .contentWithHeader(let totalWidth, let totalHeight, let headerHeight):
-            return (CGSize(width: totalWidth, height: totalHeight), headerHeight)
-        case nil:
-            return (CGSize(width: 800, height: 600), 0)
-        }
-    }
 }
