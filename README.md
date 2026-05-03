@@ -5,7 +5,6 @@ This is a minimal outerframe app that can be deployed to a static web server.
 It includes:
 
 - A small standalone Xcode project that builds `HelloWorldStatic.bundle`
-- Vendored outerframe host/runtime Swift files copied from `Top`
 - A Python script that generates the `.outer` descriptor
 - A Python script that serves the generated site locally with the right MIME type for `.outer`
 
