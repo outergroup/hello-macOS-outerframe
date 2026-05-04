@@ -52,15 +52,6 @@ private final class HelloWorldStaticHandler: NSObject, OuterframeHostDelegate {
             updateColors()
             registerRootLayerIfNeeded()
 
-            outerframeHost.updateStartPageMetadata(title: "Hello, world!",
-                                                   iconPNGData: nil,
-                                                   iconWidth: 0,
-                                                   iconHeight: 0)
-            outerframeHost.updatePageMetadata(title: "Hello, world!",
-                                              iconPNGData: nil,
-                                              iconWidth: 0,
-                                              iconHeight: 0)
-
         case .resizeContent(let width, let height):
             currentSize = CGSize(width: width, height: height)
             updateLayout()
