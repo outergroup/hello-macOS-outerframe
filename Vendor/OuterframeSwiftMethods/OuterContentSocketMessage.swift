@@ -1,7 +1,8 @@
 import Foundation
 import AppKit.NSAppearance
 
-let OuterContentSocketHeaderLength = MemoryLayout<UInt16>.size + MemoryLayout<UInt32>.size
+let OuterframeContentSocketHeaderLength = MemoryLayout<UInt32>.size
+let OuterframeContentSocketMessageTypeLength = MemoryLayout<UInt16>.size
 
 // MARK: - Content Messages (Browser ↔ Content)
 
@@ -58,11 +59,12 @@ enum BrowserToContentMessage {
     case displayLinkFired(frameNumber: UInt64, targetTimestamp: Double)
     case displayLinkCallbackRegistered(callbackID: UUID, browserCallbackID: UUID)
     case resizeContent(width: CGFloat, height: CGFloat)
-    case mouseEvent(kind: OuterContentMouseEventKind,
-                    x: Float32,
-                    y: Float32,
-                    modifierFlags: UInt64,
-                    clickCount: UInt32)
+    case mouseDown(x: Float32, y: Float32, modifierFlags: UInt64, clickCount: UInt32)
+    case mouseDragged(x: Float32, y: Float32, modifierFlags: UInt64)
+    case mouseUp(x: Float32, y: Float32, modifierFlags: UInt64)
+    case mouseMoved(x: Float32, y: Float32, modifierFlags: UInt64)
+    case rightMouseDown(x: Float32, y: Float32, modifierFlags: UInt64, clickCount: UInt32)
+    case rightMouseUp(x: Float32, y: Float32, modifierFlags: UInt64)
     case scrollWheelEvent(x: Float32,
                           y: Float32,
                           deltaX: Float32,
@@ -70,18 +72,17 @@ enum BrowserToContentMessage {
                           modifierFlags: UInt64,
                           phase: UInt32,
                           momentumPhase: UInt32,
-                          isMomentum: Bool,
-                          isPrecise: Bool)
+                          hasPreciseScrollingDeltas: Bool)
     case keyDown(keyCode: UInt16,
                  characters: String,
                  charactersIgnoringModifiers: String,
                  modifierFlags: UInt64,
-                 isRepeat: Bool)
+                 isARepeat: Bool)
     case keyUp(keyCode: UInt16,
                characters: String,
                charactersIgnoringModifiers: String,
                modifierFlags: UInt64,
-               isRepeat: Bool)
+               isARepeat: Bool)
     case magnification(surfaceID: UInt32, magnification: Float32, x: Float32, y: Float32, scrollX: Float32, scrollY: Float32)
     case magnificationEnded(surfaceID: UInt32, magnification: Float32, x: Float32, y: Float32, scrollX: Float32, scrollY: Float32)
     case quickLook(x: Float32, y: Float32)
@@ -109,85 +110,89 @@ enum BrowserToContentMessage {
     case windowActiveUpdate(isActive: Bool)
     case viewFocusChanged(isFocused: Bool)
     case copySelectedPasteboardRequest(requestID: UUID)
-    case pasteboardContentDelivered(items: [OuterContentPasteboardItem])
+    case pasteboardContentDelivered(items: [OuterframeContentPasteboardItem])
     case accessibilitySnapshotRequest(requestID: UUID)
     case shutdown
 
     func encode() throws -> Data {
         switch self {
         case .initializeContent(let arguments):
-            var encodedArguments: [(kind: InitArgKind, payload: Data)] = []
+            var encodedArguments: [Data] = []
 
             if let data = arguments.data {
-                var argPayload = OffsetPayloadBuilder()
+                var argPayload = OffsetPayloadBuilder(referenceBaseOffset: 0)
+                argPayload.append(uint8: InitArgKind.data.rawValue)
                 try argPayload.append(dataReference: data)
-                encodedArguments.append((kind: .data, payload: try argPayload.finalize()))
+                encodedArguments.append(try argPayload.finalize())
             }
 
             if let contentWidth = arguments.contentWidth,
                let contentHeight = arguments.contentHeight {
-                var argPayload = Data()
+                var argPayload = Data(capacity: 1 + 16)
+                argPayload.append(uint8: InitArgKind.contentSize.rawValue)
                 argPayload.append(float64: contentWidth)
                 argPayload.append(float64: contentHeight)
-                encodedArguments.append((kind: .contentSize, payload: argPayload))
+                encodedArguments.append(argPayload)
             }
 
             if let appearance = arguments.appearance {
-                var argPayload = OffsetPayloadBuilder()
+                var argPayload = OffsetPayloadBuilder(referenceBaseOffset: 0)
+                argPayload.append(uint8: InitArgKind.appearance.rawValue)
                 let appearanceData = try NSKeyedArchiver.archivedData(withRootObject: appearance, requiringSecureCoding: true)
                 try argPayload.append(dataReference: appearanceData)
-                encodedArguments.append((kind: .appearance, payload: try argPayload.finalize()))
+                encodedArguments.append(try argPayload.finalize())
             }
 
             if let proxy = arguments.proxy {
-                var argPayload = OffsetPayloadBuilder()
+                var argPayload = OffsetPayloadBuilder(referenceBaseOffset: 0)
+                argPayload.append(uint8: InitArgKind.proxy.rawValue)
                 try argPayload.append(stringReference: proxy.host)
                 argPayload.append(uint16: proxy.port)
-                encodedArguments.append((kind: .proxy, payload: try argPayload.finalize()))
+                encodedArguments.append(try argPayload.finalize())
 
                 if proxy.username != nil || proxy.password != nil {
-                    var authPayload = OffsetPayloadBuilder()
+                    var authPayload = OffsetPayloadBuilder(referenceBaseOffset: 0)
+                    authPayload.append(uint8: InitArgKind.proxyAuth.rawValue)
+                    var flags: UInt8 = 0
                     if let username = proxy.username {
-                        authPayload.append(uint8: 1)
-                        try authPayload.append(stringReference: username)
-                    } else {
-                        authPayload.append(uint8: 0)
+                        flags |= 1 << 0
                     }
                     if let password = proxy.password {
-                        authPayload.append(uint8: 1)
-                        try authPayload.append(stringReference: password)
-                    } else {
-                        authPayload.append(uint8: 0)
+                        flags |= 1 << 1
                     }
-                    encodedArguments.append((kind: .proxyAuth, payload: try authPayload.finalize()))
+                    authPayload.append(uint8: flags)
+                    try authPayload.append(stringReference: proxy.username ?? "")
+                    try authPayload.append(stringReference: proxy.password ?? "")
+                    encodedArguments.append(try authPayload.finalize())
                 }
             }
 
             if let url = arguments.url {
-                var argPayload = OffsetPayloadBuilder()
+                var argPayload = OffsetPayloadBuilder(referenceBaseOffset: 0)
+                argPayload.append(uint8: InitArgKind.url.rawValue)
                 try argPayload.append(stringReference: url)
-                encodedArguments.append((kind: .url, payload: try argPayload.finalize()))
+                encodedArguments.append(try argPayload.finalize())
             }
 
             if let bundleUrl = arguments.bundleUrl {
-                var argPayload = OffsetPayloadBuilder()
+                var argPayload = OffsetPayloadBuilder(referenceBaseOffset: 0)
+                argPayload.append(uint8: InitArgKind.bundleUrl.rawValue)
                 try argPayload.append(stringReference: bundleUrl)
-                encodedArguments.append((kind: .bundleUrl, payload: try argPayload.finalize()))
+                encodedArguments.append(try argPayload.finalize())
             }
 
             if let windowIsActive = arguments.windowIsActive {
-                var argPayload = Data()
-                argPayload.append(uint8: windowIsActive ? 1 : 0)
-                encodedArguments.append((kind: .windowIsActive, payload: argPayload))
+                var argPayload = Data(capacity: 2)
+                argPayload.append(uint8: InitArgKind.windowIsActive.rawValue)
+                argPayload.append(uint8: windowIsActive ? 1 << 0 : 0)
+                encodedArguments.append(argPayload)
             }
 
             var payload = OffsetPayloadBuilder()
             payload.append(uint16: UInt16(min(encodedArguments.count, Int(UInt16.max))))
 
             for encodedArgument in encodedArguments {
-                payload.append(uint8: encodedArgument.kind.rawValue)
-                let argPayload = encodedArgument.payload
-                try payload.append(dataReference: argPayload)
+                try payload.append(dataReference: encodedArgument)
             }
 
             return makeBrowserToContentFrame(type: .initializeContent, payload: try payload.finalize())
@@ -210,14 +215,25 @@ enum BrowserToContentMessage {
             payload.append(float64: height)
             return makeBrowserToContentFrame(type: .resizeContent, payload: payload)
 
-        case .mouseEvent(let kind, let x, let y, let modifierFlags, let clickCount):
-            var payload = Data(capacity: 1 + 4 + 4 + 8 + 4)
-            payload.append(uint8: kind.rawValue)
-            payload.append(float32: x)
-            payload.append(float32: y)
-            payload.append(uint64: modifierFlags)
-            payload.append(uint32: clickCount)
-            return makeBrowserToContentFrame(type: .mouseEvent, payload: payload)
+        case .mouseDown(let x, let y, let modifierFlags, let clickCount):
+            return makeMouseEventFrame(type: .mouseDown, x: x, y: y,
+                                       modifierFlags: modifierFlags, clickCount: clickCount)
+
+        case .mouseDragged(let x, let y, let modifierFlags):
+            return makeMouseEventFrame(type: .mouseDragged, x: x, y: y, modifierFlags: modifierFlags)
+
+        case .mouseUp(let x, let y, let modifierFlags):
+            return makeMouseEventFrame(type: .mouseUp, x: x, y: y, modifierFlags: modifierFlags)
+
+        case .mouseMoved(let x, let y, let modifierFlags):
+            return makeMouseEventFrame(type: .mouseMoved, x: x, y: y, modifierFlags: modifierFlags)
+
+        case .rightMouseDown(let x, let y, let modifierFlags, let clickCount):
+            return makeMouseEventFrame(type: .rightMouseDown, x: x, y: y,
+                                       modifierFlags: modifierFlags, clickCount: clickCount)
+
+        case .rightMouseUp(let x, let y, let modifierFlags):
+            return makeMouseEventFrame(type: .rightMouseUp, x: x, y: y, modifierFlags: modifierFlags)
 
         case .scrollWheelEvent(let x,
                                let y,
@@ -226,9 +242,8 @@ enum BrowserToContentMessage {
                                let modifierFlags,
                                let phaseRaw,
                                let momentumPhaseRaw,
-                               let isMomentum,
-                               let isPrecise):
-            var payload = Data(capacity: 4 * 4 + 8 + 4 + 4 + 1 + 1)
+                               let hasPreciseScrollingDeltas):
+            var payload = Data(capacity: 4 * 4 + 8 + 4 + 4 + 1)
             payload.append(float32: x)
             payload.append(float32: y)
             payload.append(float32: deltaX)
@@ -236,26 +251,27 @@ enum BrowserToContentMessage {
             payload.append(uint64: modifierFlags)
             payload.append(uint32: phaseRaw)
             payload.append(uint32: momentumPhaseRaw)
-            payload.append(uint8: isMomentum ? 1 : 0)
-            payload.append(uint8: isPrecise ? 1 : 0)
+            var flags: UInt8 = 0
+            if hasPreciseScrollingDeltas { flags |= 1 << 0 }
+            payload.append(uint8: flags)
             return makeBrowserToContentFrame(type: .scrollWheelEvent, payload: payload)
 
-        case .keyDown(let keyCode, let characters, let charactersIgnoringModifiers, let modifierFlags, let isRepeat):
+        case .keyDown(let keyCode, let characters, let charactersIgnoringModifiers, let modifierFlags, let isARepeat):
             var payload = OffsetPayloadBuilder()
             payload.append(uint16: keyCode)
             try payload.append(stringReference: characters)
             try payload.append(stringReference: charactersIgnoringModifiers)
             payload.append(uint64: modifierFlags)
-            payload.append(uint8: isRepeat ? 1 : 0)
+            payload.append(uint8: isARepeat ? 1 << 0 : 0)
             return makeBrowserToContentFrame(type: .keyDown, payload: try payload.finalize())
 
-        case .keyUp(let keyCode, let characters, let charactersIgnoringModifiers, let modifierFlags, let isRepeat):
+        case .keyUp(let keyCode, let characters, let charactersIgnoringModifiers, let modifierFlags, let isARepeat):
             var payload = OffsetPayloadBuilder()
             payload.append(uint16: keyCode)
             try payload.append(stringReference: characters)
             try payload.append(stringReference: charactersIgnoringModifiers)
             payload.append(uint64: modifierFlags)
-            payload.append(uint8: isRepeat ? 1 : 0)
+            payload.append(uint8: isARepeat ? 1 << 0 : 0)
             return makeBrowserToContentFrame(type: .keyUp, payload: try payload.finalize())
 
         case .magnification(let surfaceID, let magnification, let x, let y, let scrollX, let scrollY):
@@ -289,25 +305,19 @@ enum BrowserToContentMessage {
             payload.append(uuid: requestID)
             payload.append(uint32: width)
             payload.append(uint32: height)
-            payload.append(uint8: success ? 1 : 0)
-            if let imageData {
-                payload.append(uint8: 1)
-                try payload.append(dataReference: imageData)
-            } else {
-                payload.append(uint8: 0)
-            }
-            if let errorMessage {
-                payload.append(uint8: 1)
-                try payload.append(stringReference: errorMessage)
-            } else {
-                payload.append(uint8: 0)
-            }
+            var flags: UInt8 = 0
+            if success { flags |= 1 << 0 }
+            if imageData != nil { flags |= 1 << 1 }
+            if errorMessage != nil { flags |= 1 << 2 }
+            payload.append(uint8: flags)
+            try payload.append(dataReference: imageData ?? Data())
+            try payload.append(stringReference: errorMessage ?? "")
             return makeBrowserToContentFrame(type: .imageWithSystemSymbolName, payload: try payload.finalize())
 
         case .textInput(let text, let hasReplacementRange, let replacementLocation, let replacementLength):
             var payload = OffsetPayloadBuilder()
             try payload.append(stringReference: text)
-            payload.append(uint8: hasReplacementRange ? 1 : 0)
+            payload.append(uint8: hasReplacementRange ? 1 << 0 : 0)
             payload.append(uint64: replacementLocation)
             payload.append(uint64: replacementLength)
             return makeBrowserToContentFrame(type: .textInput, payload: try payload.finalize())
@@ -317,7 +327,7 @@ enum BrowserToContentMessage {
             try payload.append(stringReference: text)
             payload.append(uint64: selectedLocation)
             payload.append(uint64: selectedLength)
-            payload.append(uint8: hasReplacementRange ? 1 : 0)
+            payload.append(uint8: hasReplacementRange ? 1 << 0 : 0)
             payload.append(uint64: replacementLocation)
             payload.append(uint64: replacementLength)
             return makeBrowserToContentFrame(type: .setMarkedText, payload: try payload.finalize())
@@ -328,7 +338,7 @@ enum BrowserToContentMessage {
         case .textInputFocus(let fieldID, let hasFocus):
             var payload = Data()
             payload.append(uuid: fieldID)
-            payload.append(uint8: hasFocus ? 1 : 0)
+            payload.append(uint8: hasFocus ? 1 << 0 : 0)
             return makeBrowserToContentFrame(type: .textInputFocus, payload: payload)
 
         case .textCommand(let command):
@@ -340,7 +350,7 @@ enum BrowserToContentMessage {
             var payload = Data()
             payload.append(uuid: fieldID)
             payload.append(uint64: position)
-            payload.append(uint8: modifySelection ? 1 : 0)
+            payload.append(uint8: modifySelection ? 1 << 0 : 0)
             return makeBrowserToContentFrame(type: .setCursorPosition, payload: payload)
 
         case .systemAppearanceUpdate(let appearance):
@@ -351,12 +361,12 @@ enum BrowserToContentMessage {
 
         case .windowActiveUpdate(let isActive):
             var payload = Data(capacity: 1)
-            payload.append(uint8: isActive ? 1 : 0)
+            payload.append(uint8: isActive ? 1 << 0 : 0)
             return makeBrowserToContentFrame(type: .windowActiveUpdate, payload: payload)
 
         case .viewFocusChanged(let isFocused):
             var payload = Data(capacity: 1)
-            payload.append(uint8: isFocused ? 1 : 0)
+            payload.append(uint8: isFocused ? 1 << 0 : 0)
             return makeBrowserToContentFrame(type: .viewFocusChanged, payload: payload)
 
         case .copySelectedPasteboardRequest(let requestID):
@@ -384,17 +394,19 @@ enum BrowserToContentMessage {
         }
     }
 
-    static func decode(typeRaw: UInt16, payload: Data) throws -> BrowserToContentMessage {
-        guard let type = BrowserToContentMessageKind(rawValue: typeRaw) else {
-            throw OuterContentSocketMessageError.unknownType(typeRaw)
+    static func decode(message: Data) throws -> BrowserToContentMessage {
+        var cursor = DataCursor(message)
+        guard let typeRaw = cursor.readUInt16() else {
+            throw OuterframeContentSocketMessageError.truncatedPayload
         }
-
-        var cursor = DataCursor(payload)
+        guard let type = BrowserToContentMessageKind(rawValue: typeRaw) else {
+            throw OuterframeContentSocketMessageError.unknownType(typeRaw)
+        }
 
         switch type {
         case .initializeContent:
             guard let argCount = cursor.readUInt16() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
 
             var arguments = InitializeContentArguments()
@@ -402,28 +414,30 @@ enum BrowserToContentMessage {
             var proxyPassword: String?
 
             for _ in 0..<argCount {
-                guard let kindRaw = cursor.readUInt8(),
-                      let argData = cursor.readDataReference() else {
-                    throw OuterContentSocketMessageError.truncatedPayload
+                guard let argData = cursor.readDataReference() else {
+                    throw OuterframeContentSocketMessageError.truncatedPayload
+                }
+
+                var argCursor = DataCursor(argData)
+                guard let kindRaw = argCursor.readUInt8() else {
+                    throw OuterframeContentSocketMessageError.truncatedPayload
                 }
 
                 guard let kind = InitArgKind(rawValue: kindRaw) else {
                     continue
                 }
 
-                var argCursor = DataCursor(argData)
-
                 switch kind {
                 case .data:
                     guard let data = argCursor.readDataReference() else {
-                        throw OuterContentSocketMessageError.truncatedPayload
+                        throw OuterframeContentSocketMessageError.truncatedPayload
                     }
                     arguments.data = data
 
                 case .contentSize:
                     guard let width = argCursor.readFloat64(),
                           let height = argCursor.readFloat64() else {
-                        throw OuterContentSocketMessageError.truncatedPayload
+                        throw OuterframeContentSocketMessageError.truncatedPayload
                     }
                     arguments.contentWidth = width
                     arguments.contentHeight = height
@@ -431,14 +445,14 @@ enum BrowserToContentMessage {
                 case .appearance:
                     guard let appearanceData = argCursor.readDataReference(),
                           let decoded = try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSAppearance.self, from: appearanceData) else {
-                        throw OuterContentSocketMessageError.truncatedPayload
+                        throw OuterframeContentSocketMessageError.truncatedPayload
                     }
                     arguments.appearance = decoded
 
                 case .proxy:
                     guard let proxyHost = argCursor.readStringReference(),
                           let proxyPort = argCursor.readUInt16() else {
-                        throw OuterContentSocketMessageError.truncatedPayload
+                        throw OuterframeContentSocketMessageError.truncatedPayload
                     }
                     arguments.proxy = InitializeContentProxy(host: proxyHost,
                                                              port: proxyPort,
@@ -446,25 +460,18 @@ enum BrowserToContentMessage {
                                                              password: proxyPassword)
 
                 case .proxyAuth:
-                    guard let usernameIsPresent = argCursor.readUInt8() else {
-                        throw OuterContentSocketMessageError.truncatedPayload
+                    guard let flags = argCursor.readUInt8(),
+                          let username = argCursor.readStringReference(),
+                          let password = argCursor.readStringReference() else {
+                        throw OuterframeContentSocketMessageError.truncatedPayload
                     }
-                    if usernameIsPresent != 0 {
-                        guard let username = argCursor.readStringReference() else {
-                            throw OuterContentSocketMessageError.truncatedPayload
-                        }
+                    if flags & (1 << 0) != 0 {
                         proxyUsername = username
                     } else {
                         proxyUsername = nil
                     }
 
-                    guard let passwordIsPresent = argCursor.readUInt8() else {
-                        throw OuterContentSocketMessageError.truncatedPayload
-                    }
-                    if passwordIsPresent != 0 {
-                        guard let password = argCursor.readStringReference() else {
-                            throw OuterContentSocketMessageError.truncatedPayload
-                        }
+                    if flags & (1 << 1) != 0 {
                         proxyPassword = password
                     } else {
                         proxyPassword = nil
@@ -478,21 +485,21 @@ enum BrowserToContentMessage {
 
                 case .url:
                     guard let url = argCursor.readStringReference() else {
-                        throw OuterContentSocketMessageError.truncatedPayload
+                        throw OuterframeContentSocketMessageError.truncatedPayload
                     }
                     arguments.url = url
 
                 case .bundleUrl:
                     guard let bundleUrl = argCursor.readStringReference() else {
-                        throw OuterContentSocketMessageError.truncatedPayload
+                        throw OuterframeContentSocketMessageError.truncatedPayload
                     }
                     arguments.bundleUrl = bundleUrl
 
                 case .windowIsActive:
                     guard let windowIsActiveRaw = argCursor.readUInt8() else {
-                        throw OuterContentSocketMessageError.truncatedPayload
+                        throw OuterframeContentSocketMessageError.truncatedPayload
                     }
-                    arguments.windowIsActive = windowIsActiveRaw != 0
+                    arguments.windowIsActive = windowIsActiveRaw & (1 << 0) != 0
                 }
             }
 
@@ -501,7 +508,7 @@ enum BrowserToContentMessage {
         case .displayLinkFired:
             guard let frameNumber = cursor.readUInt64(),
                   let timestampBits = cursor.readUInt64() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             let timestamp = Double(bitPattern: timestampBits)
             return .displayLinkFired(frameNumber: frameNumber, targetTimestamp: timestamp)
@@ -509,27 +516,42 @@ enum BrowserToContentMessage {
         case .displayLinkCallbackRegistered:
             guard let callbackID = cursor.readUUID(),
                   let browserCallbackID = cursor.readUUID() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             return .displayLinkCallbackRegistered(callbackID: callbackID, browserCallbackID: browserCallbackID)
 
         case .resizeContent:
             guard let width = cursor.readFloat64(),
                   let height = cursor.readFloat64() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             return .resizeContent(width: width, height: height)
 
-        case .mouseEvent:
-            guard let kindRaw = cursor.readUInt8(),
-                  let kind = OuterContentMouseEventKind(rawValue: kindRaw),
-                  let x = cursor.readFloat32(),
-                  let y = cursor.readFloat32(),
-                  let modifierFlags = cursor.readUInt64(),
-                  let clickCount = cursor.readUInt32() else {
-                throw OuterContentSocketMessageError.truncatedPayload
-            }
-            return .mouseEvent(kind: kind, x: x, y: y, modifierFlags: modifierFlags, clickCount: clickCount)
+        case .mouseDown:
+            let event = try readMouseEvent(cursor: &cursor, includesClickCount: true)
+            return .mouseDown(x: event.x, y: event.y,
+                              modifierFlags: event.modifierFlags, clickCount: event.clickCount)
+
+        case .mouseDragged:
+            let event = try readMouseEvent(cursor: &cursor, includesClickCount: false)
+            return .mouseDragged(x: event.x, y: event.y, modifierFlags: event.modifierFlags)
+
+        case .mouseUp:
+            let event = try readMouseEvent(cursor: &cursor, includesClickCount: false)
+            return .mouseUp(x: event.x, y: event.y, modifierFlags: event.modifierFlags)
+
+        case .mouseMoved:
+            let event = try readMouseEvent(cursor: &cursor, includesClickCount: false)
+            return .mouseMoved(x: event.x, y: event.y, modifierFlags: event.modifierFlags)
+
+        case .rightMouseDown:
+            let event = try readMouseEvent(cursor: &cursor, includesClickCount: true)
+            return .rightMouseDown(x: event.x, y: event.y,
+                                   modifierFlags: event.modifierFlags, clickCount: event.clickCount)
+
+        case .rightMouseUp:
+            let event = try readMouseEvent(cursor: &cursor, includesClickCount: false)
+            return .rightMouseUp(x: event.x, y: event.y, modifierFlags: event.modifierFlags)
 
         case .scrollWheelEvent:
             guard let x = cursor.readFloat32(),
@@ -539,38 +561,37 @@ enum BrowserToContentMessage {
                   let modifierFlags = cursor.readUInt64(),
                   let phaseRaw = cursor.readUInt32(),
                   let momentumPhaseRaw = cursor.readUInt32(),
-                  let isMomentumRaw = cursor.readUInt8(),
-                  let isPreciseRaw = cursor.readUInt8() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                  let flags = cursor.readUInt8() else {
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             return .scrollWheelEvent(x: x, y: y, deltaX: deltaX, deltaY: deltaY,
                                      modifierFlags: modifierFlags, phase: phaseRaw,
                                      momentumPhase: momentumPhaseRaw,
-                                     isMomentum: isMomentumRaw != 0, isPrecise: isPreciseRaw != 0)
+                                     hasPreciseScrollingDeltas: flags & (1 << 0) != 0)
 
         case .keyDown:
             guard let keyCode = cursor.readUInt16(),
                   let characters = cursor.readStringReference(),
                   let charactersIgnoringModifiers = cursor.readStringReference(),
                   let modifierFlags = cursor.readUInt64(),
-                  let repeatRaw = cursor.readUInt8() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                  let flags = cursor.readUInt8() else {
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             return .keyDown(keyCode: keyCode, characters: characters,
                             charactersIgnoringModifiers: charactersIgnoringModifiers,
-                            modifierFlags: modifierFlags, isRepeat: repeatRaw != 0)
+                            modifierFlags: modifierFlags, isARepeat: flags & (1 << 0) != 0)
 
         case .keyUp:
             guard let keyCode = cursor.readUInt16(),
                   let characters = cursor.readStringReference(),
                   let charactersIgnoringModifiers = cursor.readStringReference(),
                   let modifierFlags = cursor.readUInt64(),
-                  let repeatRaw = cursor.readUInt8() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                  let flags = cursor.readUInt8() else {
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             return .keyUp(keyCode: keyCode, characters: characters,
                           charactersIgnoringModifiers: charactersIgnoringModifiers,
-                          modifierFlags: modifierFlags, isRepeat: repeatRaw != 0)
+                          modifierFlags: modifierFlags, isARepeat: flags & (1 << 0) != 0)
 
         case .magnification:
             guard let surfaceID = cursor.readUInt32(),
@@ -579,7 +600,7 @@ enum BrowserToContentMessage {
                   let y = cursor.readFloat32(),
                   let scrollX = cursor.readFloat32(),
                   let scrollY = cursor.readFloat32() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             return .magnification(surfaceID: surfaceID, magnification: magnification,
                                   x: x, y: y, scrollX: scrollX, scrollY: scrollY)
@@ -591,7 +612,7 @@ enum BrowserToContentMessage {
                   let y = cursor.readFloat32(),
                   let scrollX = cursor.readFloat32(),
                   let scrollY = cursor.readFloat32() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             return .magnificationEnded(surfaceID: surfaceID, magnification: magnification,
                                        x: x, y: y, scrollX: scrollX, scrollY: scrollY)
@@ -599,7 +620,7 @@ enum BrowserToContentMessage {
         case .quickLook:
             guard let x = cursor.readFloat32(),
                   let y = cursor.readFloat32() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             return .quickLook(x: x, y: y)
 
@@ -607,43 +628,27 @@ enum BrowserToContentMessage {
             guard let requestID = cursor.readUUID(),
                   let width = cursor.readUInt32(),
                   let height = cursor.readUInt32(),
-                  let successRaw = cursor.readUInt8(),
-                  let hasImageRaw = cursor.readUInt8() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                  let flags = cursor.readUInt8(),
+                  let imageDataReference = cursor.readDataReference(),
+                  let errorMessageReference = cursor.readStringReference() else {
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
 
-            var imageData: Data? = nil
-            if hasImageRaw != 0 {
-                guard let data = cursor.readDataReference() else {
-                    throw OuterContentSocketMessageError.truncatedPayload
-                }
-                imageData = data
-            }
-
-            guard let hasErrorMessageRaw = cursor.readUInt8() else {
-                throw OuterContentSocketMessageError.truncatedPayload
-            }
-
-            var errorMessage: String? = nil
-            if hasErrorMessageRaw != 0 {
-                guard let message = cursor.readStringReference() else {
-                    throw OuterContentSocketMessageError.truncatedPayload
-                }
-                errorMessage = message
-            }
+            let imageData = flags & (1 << 1) != 0 ? imageDataReference : nil
+            let errorMessage = flags & (1 << 2) != 0 ? errorMessageReference : nil
 
             return .imageWithSystemSymbolName(requestID: requestID, imageData: imageData,
                                      width: width, height: height,
-                                     success: successRaw != 0, errorMessage: errorMessage)
+                                     success: flags & (1 << 0) != 0, errorMessage: errorMessage)
 
         case .textInput:
             guard let text = cursor.readStringReference(),
-                  let hasRangeRaw = cursor.readUInt8(),
+                  let flags = cursor.readUInt8(),
                   let replacementLocation = cursor.readUInt64(),
                   let replacementLength = cursor.readUInt64() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
-            return .textInput(text: text, hasReplacementRange: hasRangeRaw != 0,
+            return .textInput(text: text, hasReplacementRange: flags & (1 << 0) != 0,
                               replacementLocation: replacementLocation,
                               replacementLength: replacementLength)
 
@@ -651,14 +656,14 @@ enum BrowserToContentMessage {
             guard let text = cursor.readStringReference(),
                   let selectedLocation = cursor.readUInt64(),
                   let selectedLength = cursor.readUInt64(),
-                  let hasRangeRaw = cursor.readUInt8(),
+                  let flags = cursor.readUInt8(),
                   let replacementLocation = cursor.readUInt64(),
                   let replacementLength = cursor.readUInt64() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             return .setMarkedText(text: text, selectedLocation: selectedLocation,
                                   selectedLength: selectedLength,
-                                  hasReplacementRange: hasRangeRaw != 0,
+                                  hasReplacementRange: flags & (1 << 0) != 0,
                                   replacementLocation: replacementLocation,
                                   replacementLength: replacementLength)
 
@@ -667,29 +672,29 @@ enum BrowserToContentMessage {
 
         case .textInputFocus:
             guard let fieldID = cursor.readUUID(),
-                  let hasFocusRaw = cursor.readUInt8() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                  let flags = cursor.readUInt8() else {
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
-            return .textInputFocus(fieldID: fieldID, hasFocus: hasFocusRaw != 0)
+            return .textInputFocus(fieldID: fieldID, hasFocus: flags & (1 << 0) != 0)
 
         case .textCommand:
             guard let command = cursor.readStringReference() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             return .textCommand(command: command)
 
         case .setCursorPosition:
             guard let fieldID = cursor.readUUID(),
                   let position = cursor.readUInt64(),
-                  let modifySelectionRaw = cursor.readUInt8() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                  let flags = cursor.readUInt8() else {
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             return .setCursorPosition(fieldID: fieldID, position: position,
-                                      modifySelection: modifySelectionRaw != 0)
+                                      modifySelection: flags & (1 << 0) != 0)
 
         case .systemAppearanceUpdate:
             guard let appearanceData = cursor.readDataReference() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             let appearance = (try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSAppearance.self, from: appearanceData))
                 ?? NSAppearance.currentDrawing()
@@ -697,40 +702,40 @@ enum BrowserToContentMessage {
 
         case .windowActiveUpdate:
             guard let raw = cursor.readUInt8() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
-            return .windowActiveUpdate(isActive: raw != 0)
+            return .windowActiveUpdate(isActive: raw & (1 << 0) != 0)
 
         case .viewFocusChanged:
             guard let raw = cursor.readUInt8() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
-            return .viewFocusChanged(isFocused: raw != 0)
+            return .viewFocusChanged(isFocused: raw & (1 << 0) != 0)
 
         case .copySelectedPasteboardRequest:
             guard let requestID = cursor.readUUID() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             return .copySelectedPasteboardRequest(requestID: requestID)
 
         case .pasteboardContentDelivered:
             guard let count = cursor.readUInt16() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
-            var items: [OuterContentPasteboardItem] = []
+            var items: [OuterframeContentPasteboardItem] = []
             items.reserveCapacity(Int(count))
             for _ in 0..<count {
                 guard let identifier = cursor.readStringReference(),
                       let data = cursor.readDataReference() else {
-                    throw OuterContentSocketMessageError.truncatedPayload
+                    throw OuterframeContentSocketMessageError.truncatedPayload
                 }
-                items.append(OuterContentPasteboardItem(typeIdentifier: identifier, data: data))
+                items.append(OuterframeContentPasteboardItem(typeIdentifier: identifier, data: data))
             }
             return .pasteboardContentDelivered(items: items)
 
         case .accessibilitySnapshotRequest:
             guard let requestID = cursor.readUUID() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             return .accessibilitySnapshotRequest(requestID: requestID)
 
@@ -757,8 +762,8 @@ enum ContentToBrowserMessage {
                                       tintGreen: Float32,
                                       tintBlue: Float32,
                                       tintAlpha: Float32)
-    case textCursorUpdate(cursors: [OuterContentTextCursorSnapshot])
-    case copySelectedPasteboardResponse(requestID: UUID, items: [OuterContentPasteboardItem])
+    case textCursorUpdate(cursors: [OuterframeContentTextCursorSnapshot])
+    case copySelectedPasteboardResponse(requestID: UUID, items: [OuterframeContentPasteboardItem])
     case openNewWindow(url: String, displayString: String?, preferredWidth: Float32?, preferredHeight: Float32?)
     case setPasteboardCapabilities(canCopy: Bool, canCut: Bool, pasteboardTypes: [String])
     case accessibilitySnapshotResponse(requestID: UUID, snapshotData: Data?)
@@ -825,7 +830,7 @@ enum ContentToBrowserMessage {
                 payload.append(float32: cursor.rectY)
                 payload.append(float32: cursor.rectWidth)
                 payload.append(float32: cursor.rectHeight)
-                payload.append(uint8: cursor.visible ? 1 : 0)
+                payload.append(uint8: cursor.visible ? 1 << 0 : 0)
             }
             return makeContentToBrowserFrame(type: .textCursorUpdate, payload: payload)
 
@@ -843,25 +848,21 @@ enum ContentToBrowserMessage {
         case .openNewWindow(let url, let displayString, let preferredWidth, let preferredHeight):
             var payload = OffsetPayloadBuilder()
             try payload.append(stringReference: url)
-            if let displayString {
-                payload.append(uint8: 1)
-                try payload.append(stringReference: displayString)
-            } else {
-                payload.append(uint8: 0)
-            }
-            if let preferredWidth, let preferredHeight {
-                payload.append(uint8: 1)
-                payload.append(float32: preferredWidth)
-                payload.append(float32: preferredHeight)
-            } else {
-                payload.append(uint8: 0)
-            }
+            var flags: UInt8 = 0
+            if displayString != nil { flags |= 1 << 0 }
+            if preferredWidth != nil && preferredHeight != nil { flags |= 1 << 1 }
+            payload.append(uint8: flags)
+            try payload.append(stringReference: displayString ?? "")
+            payload.append(float32: preferredWidth ?? 0)
+            payload.append(float32: preferredHeight ?? 0)
             return makeContentToBrowserFrame(type: .openNewWindow, payload: try payload.finalize())
 
         case .setPasteboardCapabilities(let canCopy, let canCut, let pasteboardTypes):
             var payload = OffsetPayloadBuilder()
-            payload.append(uint8: canCopy ? 1 : 0)
-            payload.append(uint8: canCut ? 1 : 0)
+            var flags: UInt8 = 0
+            if canCopy { flags |= 1 << 0 }
+            if canCut { flags |= 1 << 1 }
+            payload.append(uint8: flags)
             let clampedCount = UInt16(min(pasteboardTypes.count, Int(UInt16.max)))
             payload.append(uint16: clampedCount)
             for identifier in pasteboardTypes.prefix(Int(clampedCount)) {
@@ -872,12 +873,8 @@ enum ContentToBrowserMessage {
         case .accessibilitySnapshotResponse(let requestID, let snapshotData):
             var payload = OffsetPayloadBuilder()
             payload.append(uuid: requestID)
-            if let snapshotData {
-                payload.append(uint8: 1)
-                try payload.append(dataReference: snapshotData)
-            } else {
-                payload.append(uint8: 0)
-            }
+            payload.append(uint8: snapshotData != nil ? 1 << 0 : 0)
+            try payload.append(dataReference: snapshotData ?? Data())
             return makeContentToBrowserFrame(type: .accessibilitySnapshotResponse, payload: try payload.finalize())
 
         case .accessibilityTreeChanged(let notificationMask):
@@ -892,35 +889,37 @@ enum ContentToBrowserMessage {
         }
     }
 
-    static func decode(typeRaw: UInt16, payload: Data) throws -> ContentToBrowserMessage {
-        guard let type = ContentToBrowserMessageKind(rawValue: typeRaw) else {
-            throw OuterContentSocketMessageError.unknownType(typeRaw)
+    static func decode(message: Data) throws -> ContentToBrowserMessage {
+        var cursor = DataCursor(message)
+        guard let typeRaw = cursor.readUInt16() else {
+            throw OuterframeContentSocketMessageError.truncatedPayload
         }
-
-        var cursor = DataCursor(payload)
+        guard let type = ContentToBrowserMessageKind(rawValue: typeRaw) else {
+            throw OuterframeContentSocketMessageError.unknownType(typeRaw)
+        }
 
         switch type {
         case .startDisplayLink:
             guard let callbackID = cursor.readUUID() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             return .startDisplayLink(callbackID: callbackID)
 
         case .stopDisplayLink:
             guard let browserCallbackID = cursor.readUUID() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             return .stopDisplayLink(browserCallbackID: browserCallbackID)
 
         case .cursorUpdate:
             guard let cursorType = cursor.readUInt8() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             return .cursorUpdate(cursorType: cursorType)
 
         case .inputModeUpdate:
             guard let inputMode = cursor.readUInt8() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             return .inputModeUpdate(inputMode: inputMode)
 
@@ -928,7 +927,7 @@ enum ContentToBrowserMessage {
             guard let locationX = cursor.readFloat32(),
                   let locationY = cursor.readFloat32(),
                   let attributedTextData = cursor.readDataReference() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             return .showContextMenu(attributedTextData: attributedTextData,
                                     locationX: locationX, locationY: locationY)
@@ -937,7 +936,7 @@ enum ContentToBrowserMessage {
             guard let locationX = cursor.readFloat32(),
                   let locationY = cursor.readFloat32(),
                   let attributedTextData = cursor.readDataReference() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             return .showDefinition(attributedTextData: attributedTextData,
                                    locationX: locationX, locationY: locationY)
@@ -952,7 +951,7 @@ enum ContentToBrowserMessage {
                   let tintGreen = cursor.readFloat32(),
                   let tintBlue = cursor.readFloat32(),
                   let tintAlpha = cursor.readFloat32() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             return .getImageWithSystemSymbolName(requestID: requestID, symbolName: symbolName,
                                     pointSize: pointSize, weight: weight, scale: scale,
@@ -961,9 +960,9 @@ enum ContentToBrowserMessage {
 
         case .textCursorUpdate:
             guard let cursorCount = cursor.readUInt32() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
-            var entries: [OuterContentTextCursorSnapshot] = []
+            var entries: [OuterframeContentTextCursorSnapshot] = []
             entries.reserveCapacity(Int(cursorCount))
             for _ in 0..<cursorCount {
                 guard let fieldID = cursor.readUUID(),
@@ -971,105 +970,81 @@ enum ContentToBrowserMessage {
                       let rectY = cursor.readFloat32(),
                       let rectWidth = cursor.readFloat32(),
                       let rectHeight = cursor.readFloat32(),
-                      let visibleRaw = cursor.readUInt8() else {
-                    throw OuterContentSocketMessageError.truncatedPayload
+                      let flags = cursor.readUInt8() else {
+                    throw OuterframeContentSocketMessageError.truncatedPayload
                 }
-                entries.append(OuterContentTextCursorSnapshot(fieldID: fieldID,
+                entries.append(OuterframeContentTextCursorSnapshot(fieldID: fieldID,
                                                               rectX: rectX, rectY: rectY,
                                                               rectWidth: rectWidth, rectHeight: rectHeight,
-                                                              visible: visibleRaw != 0))
+                                                              visible: flags & (1 << 0) != 0))
             }
             return .textCursorUpdate(cursors: entries)
 
         case .copySelectedPasteboardResponse:
             guard let requestID = cursor.readUUID(),
                   let count = cursor.readUInt16() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
-            var items: [OuterContentPasteboardItem] = []
+            var items: [OuterframeContentPasteboardItem] = []
             items.reserveCapacity(Int(count))
             for _ in 0..<count {
                 guard let identifier = cursor.readStringReference(),
                       let data = cursor.readDataReference() else {
-                    throw OuterContentSocketMessageError.truncatedPayload
+                    throw OuterframeContentSocketMessageError.truncatedPayload
                 }
-                items.append(OuterContentPasteboardItem(typeIdentifier: identifier, data: data))
+                items.append(OuterframeContentPasteboardItem(typeIdentifier: identifier, data: data))
             }
             return .copySelectedPasteboardResponse(requestID: requestID, items: items)
 
         case .editingCapabilitiesUpdate:
-            guard let canCopyRaw = cursor.readUInt8(),
-                  let canCutRaw = cursor.readUInt8(),
+            guard let flags = cursor.readUInt8(),
                   let count = cursor.readUInt16() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             var identifiers: [String] = []
             identifiers.reserveCapacity(Int(count))
             for _ in 0..<count {
                 guard let identifier = cursor.readStringReference() else {
-                    throw OuterContentSocketMessageError.truncatedPayload
+                    throw OuterframeContentSocketMessageError.truncatedPayload
                 }
                 identifiers.append(identifier)
             }
-            return .setPasteboardCapabilities(canCopy: canCopyRaw != 0,
-                                              canCut: canCutRaw != 0,
+            return .setPasteboardCapabilities(canCopy: flags & (1 << 0) != 0,
+                                              canCut: flags & (1 << 1) != 0,
                                               pasteboardTypes: identifiers)
 
         case .accessibilitySnapshotResponse:
             guard let requestID = cursor.readUUID(),
-                  let hasData = cursor.readUInt8() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                  let flags = cursor.readUInt8(),
+                  let payload = cursor.readDataReference() else {
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
-            let snapshotData: Data?
-            if hasData != 0 {
-                guard let payload = cursor.readDataReference() else {
-                    throw OuterContentSocketMessageError.truncatedPayload
-                }
-                snapshotData = payload
-            } else {
-                snapshotData = nil
-            }
+            let snapshotData = flags & (1 << 0) != 0 ? payload : nil
             return .accessibilitySnapshotResponse(requestID: requestID, snapshotData: snapshotData)
 
         case .accessibilityTreeChanged:
             guard let mask = cursor.readUInt8() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             return .accessibilityTreeChanged(notificationMask: mask)
 
         case .hapticFeedback:
             guard let style = cursor.readUInt8() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
             return .hapticFeedback(style: style)
 
         case .openNewWindow:
             guard let url = cursor.readStringReference(),
-                  let hasDisplayRaw = cursor.readUInt8() else {
-                throw OuterContentSocketMessageError.truncatedPayload
+                  let flags = cursor.readUInt8(),
+                  let displayStringReference = cursor.readStringReference(),
+                  let width = cursor.readFloat32(),
+                  let height = cursor.readFloat32() else {
+                throw OuterframeContentSocketMessageError.truncatedPayload
             }
-            let displayString: String?
-            if hasDisplayRaw != 0 {
-                guard let value = cursor.readStringReference() else {
-                    throw OuterContentSocketMessageError.truncatedPayload
-                }
-                displayString = value
-            } else {
-                displayString = nil
-            }
-            guard let hasSizeRaw = cursor.readUInt8() else {
-                throw OuterContentSocketMessageError.truncatedPayload
-            }
-            var widthValue: Float32? = nil
-            var heightValue: Float32? = nil
-            if hasSizeRaw != 0 {
-                guard let width = cursor.readFloat32(),
-                      let height = cursor.readFloat32() else {
-                    throw OuterContentSocketMessageError.truncatedPayload
-                }
-                widthValue = width
-                heightValue = height
-            }
+            let displayString = flags & (1 << 0) != 0 ? displayStringReference : nil
+            let widthValue = flags & (1 << 1) != 0 ? width : nil
+            let heightValue = flags & (1 << 1) != 0 ? height : nil
             return .openNewWindow(url: url, displayString: displayString,
                                   preferredWidth: widthValue, preferredHeight: heightValue)
         }
@@ -1078,7 +1053,7 @@ enum ContentToBrowserMessage {
 
 // MARK: - Supporting Types
 
-struct OuterContentTextCursorSnapshot: Sendable {
+struct OuterframeContentTextCursorSnapshot: Sendable {
     let fieldID: UUID
     let rectX: Float32
     let rectY: Float32
@@ -1087,7 +1062,7 @@ struct OuterContentTextCursorSnapshot: Sendable {
     let visible: Bool
 }
 
-struct OuterContentPasteboardItem: Sendable {
+struct OuterframeContentPasteboardItem: Sendable {
     let typeIdentifier: String
     let data: Data
 
@@ -1097,16 +1072,7 @@ struct OuterContentPasteboardItem: Sendable {
     }
 }
 
-enum OuterContentMouseEventKind: UInt8 {
-    case mouseDown = 1
-    case mouseDragged = 2
-    case mouseUp = 3
-    case mouseMoved = 4
-    case rightMouseDown = 5
-    case rightMouseUp = 6
-}
-
-enum OuterContentSocketMessageError: Error {
+enum OuterframeContentSocketMessageError: Error {
     case unknownType(UInt16)
     case truncatedPayload
     case encodingFailure(String)
@@ -1115,66 +1081,104 @@ enum OuterContentSocketMessageError: Error {
 // MARK: - Message Kind Enums
 
 private enum BrowserToContentMessageKind: UInt16 {
-    case initializeContent = 50
-    case displayLinkFired = 2
-    case displayLinkCallbackRegistered = 15
-    case resizeContent = 7
-    case mouseEvent = 8
-    case scrollWheelEvent = 47
-    case keyDown = 9
-    case keyUp = 10
-    case magnification = 12
-    case magnificationEnded = 13
-    case quickLook = 20
-    case imageWithSystemSymbolName = 21
-    case textInput = 22
-    case setMarkedText = 23
-    case unmarkText = 24
-    case textInputFocus = 25
-    case textCommand = 26
-    case setCursorPosition = 27
-    case systemAppearanceUpdate = 38
-    case windowActiveUpdate = 39
-    case viewFocusChanged = 49
-    case copySelectedPasteboardRequest = 40
-    case pasteboardContentDelivered = 45
-    case accessibilitySnapshotRequest = 46
-    case shutdown = 51
+    case initializeContent = 1000
+    case resizeContent = 1001
+    case shutdown = 1002
+    case displayLinkFired = 1003
+    case displayLinkCallbackRegistered = 1004
+    case systemAppearanceUpdate = 1005
+    case windowActiveUpdate = 1006
+    case viewFocusChanged = 1007
+    case mouseDown = 1008
+    case mouseDragged = 1009
+    case mouseUp = 1010
+    case mouseMoved = 1011
+    case rightMouseDown = 1012
+    case rightMouseUp = 1013
+    case scrollWheelEvent = 1014
+    case keyDown = 1015
+    case keyUp = 1016
+    case magnification = 1017
+    case magnificationEnded = 1018
+    case quickLook = 1019
+    case textInput = 1020
+    case setMarkedText = 1021
+    case unmarkText = 1022
+    case textInputFocus = 1023
+    case textCommand = 1024
+    case setCursorPosition = 1025
+    case imageWithSystemSymbolName = 1026
+    case copySelectedPasteboardRequest = 1027
+    case pasteboardContentDelivered = 1028
+    case accessibilitySnapshotRequest = 1029
 }
 
 private enum ContentToBrowserMessageKind: UInt16 {
-    case startDisplayLink = 17
-    case stopDisplayLink = 18
-    case cursorUpdate = 28
-    case inputModeUpdate = 29
-    case showContextMenu = 34
-    case showDefinition = 35
-    case getImageWithSystemSymbolName = 36
-    case textCursorUpdate = 37
-    case copySelectedPasteboardResponse = 40
-    case openNewWindow = 41
-    case editingCapabilitiesUpdate = 44
-    case accessibilitySnapshotResponse = 45
-    case accessibilityTreeChanged = 46
-    case hapticFeedback = 48
+    case startDisplayLink = 2000
+    case stopDisplayLink = 2001
+    case cursorUpdate = 2002
+    case inputModeUpdate = 2003
+    case textCursorUpdate = 2004
+    case showContextMenu = 2005
+    case showDefinition = 2006
+    case getImageWithSystemSymbolName = 2007
+    case hapticFeedback = 2008
+    case copySelectedPasteboardResponse = 2009
+    case editingCapabilitiesUpdate = 2010
+    case accessibilitySnapshotResponse = 2011
+    case accessibilityTreeChanged = 2012
+    case openNewWindow = 2013
 }
 
 // MARK: - Frame Helpers
 
 private func makeBrowserToContentFrame(type: BrowserToContentMessageKind, payload: Data) -> Data {
-    var frame = Data(capacity: OuterContentSocketHeaderLength + payload.count)
+    let messageLength = OuterframeContentSocketMessageTypeLength + payload.count
+    var frame = Data(capacity: OuterframeContentSocketHeaderLength + messageLength)
+    frame.append(uint32: UInt32(messageLength))
     frame.append(uint16: type.rawValue)
-    frame.append(uint32: UInt32(payload.count))
     frame.append(payload)
     return frame
 }
 
 private func makeContentToBrowserFrame(type: ContentToBrowserMessageKind, payload: Data) -> Data {
-    var frame = Data(capacity: OuterContentSocketHeaderLength + payload.count)
+    let messageLength = OuterframeContentSocketMessageTypeLength + payload.count
+    var frame = Data(capacity: OuterframeContentSocketHeaderLength + messageLength)
+    frame.append(uint32: UInt32(messageLength))
     frame.append(uint16: type.rawValue)
-    frame.append(uint32: UInt32(payload.count))
     frame.append(payload)
     return frame
+}
+
+private func makeMouseEventFrame(type: BrowserToContentMessageKind,
+                                 x: Float32,
+                                 y: Float32,
+                                 modifierFlags: UInt64,
+                                 clickCount: UInt32? = nil) -> Data {
+    var payload = Data(capacity: clickCount == nil ? 16 : 20)
+    payload.append(float32: x)
+    payload.append(float32: y)
+    payload.append(uint64: modifierFlags)
+    if let clickCount {
+        payload.append(uint32: clickCount)
+    }
+    return makeBrowserToContentFrame(type: type, payload: payload)
+}
+
+private func readMouseEvent(cursor: inout DataCursor,
+                            includesClickCount: Bool) throws -> (x: Float32, y: Float32, modifierFlags: UInt64, clickCount: UInt32) {
+    guard let x = cursor.readFloat32(),
+          let y = cursor.readFloat32(),
+          let modifierFlags = cursor.readUInt64() else {
+        throw OuterframeContentSocketMessageError.truncatedPayload
+    }
+    if includesClickCount {
+        guard let clickCount = cursor.readUInt32() else {
+            throw OuterframeContentSocketMessageError.truncatedPayload
+        }
+        return (x, y, modifierFlags, clickCount)
+    }
+    return (x, y, modifierFlags, 0)
 }
 
 // MARK: - Data Cursor
@@ -1189,6 +1193,11 @@ private struct OffsetPayloadBuilder {
     private var fixed = Data()
     private var variable = Data()
     private var references: [Reference] = []
+    private let referenceBaseOffset: Int
+
+    init(referenceBaseOffset: Int = OuterframeContentSocketMessageTypeLength) {
+        self.referenceBaseOffset = referenceBaseOffset
+    }
 
     mutating func append(uint32 value: UInt32) {
         fixed.append(uint32: value)
@@ -1220,14 +1229,14 @@ private struct OffsetPayloadBuilder {
 
     mutating func append(stringReference string: String) throws {
         guard let data = string.data(using: .utf8) else {
-            throw OuterContentSocketMessageError.encodingFailure("Invalid UTF-8 string")
+            throw OuterframeContentSocketMessageError.encodingFailure("Invalid UTF-8 string")
         }
         try append(dataReference: data)
     }
 
     mutating func append(dataReference data: Data) throws {
         guard data.count <= UInt32.max else {
-            throw OuterContentSocketMessageError.encodingFailure("Data too long")
+            throw OuterframeContentSocketMessageError.encodingFailure("Data too long")
         }
         let patchOffset = fixed.count
         fixed.append(uint32: 0)
@@ -1242,14 +1251,14 @@ private struct OffsetPayloadBuilder {
         guard fixed.count <= UInt32.max,
               variable.count <= UInt32.max,
               variable.count <= Int(UInt32.max) - fixed.count else {
-            throw OuterContentSocketMessageError.encodingFailure("Payload too long")
+            throw OuterframeContentSocketMessageError.encodingFailure("Payload too long")
         }
 
         for reference in references {
-            let offset = fixed.count + reference.variableOffset
+            let offset = referenceBaseOffset + fixed.count + reference.variableOffset
             guard offset <= UInt32.max,
                   reference.length <= UInt32.max else {
-                throw OuterContentSocketMessageError.encodingFailure("Payload too long")
+                throw OuterframeContentSocketMessageError.encodingFailure("Payload too long")
             }
             fixed.replaceUInt32(at: reference.patchOffset, with: UInt32(offset))
             fixed.replaceUInt32(at: reference.patchOffset + 4, with: UInt32(reference.length))

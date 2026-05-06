@@ -80,9 +80,9 @@ final class OuterframeHost: SocketToBrowserDelegate {
 
     // MARK: - SocketToBrowserDelegate
 
-    nonisolated func socketToBrowser(_ socket: SocketToBrowser, didReceiveMessageType typeRaw: UInt16, payload: Data) {
+    nonisolated func socketToBrowser(_ socket: SocketToBrowser, didReceiveMessage message: Data) {
         Task { @MainActor in
-            handleRawMessage(typeRaw: typeRaw, payload: payload)
+            handleRawMessage(messageData: message)
         }
     }
 
@@ -92,12 +92,12 @@ final class OuterframeHost: SocketToBrowserDelegate {
         }
     }
 
-    private func handleRawMessage(typeRaw: UInt16, payload: Data) {
+    private func handleRawMessage(messageData: Data) {
         let message: BrowserToContentMessage
         do {
-            message = try BrowserToContentMessage.decode(typeRaw: typeRaw, payload: payload)
+            message = try BrowserToContentMessage.decode(message: messageData)
         } catch {
-            print("OuterframeHost: Failed to decode message (type \(typeRaw)): \(error)")
+            print("OuterframeHost: Failed to decode message: \(error)")
             return
         }
 
@@ -253,7 +253,7 @@ final class OuterframeHost: SocketToBrowserDelegate {
 
     // MARK: - Text Cursor
 
-    func sendTextCursorUpdate(cursors: [OuterContentTextCursorSnapshot]) {
+    func sendTextCursorUpdate(cursors: [OuterframeContentTextCursorSnapshot]) {
         Task {
             try? await socket.send(ContentToBrowserMessage.textCursorUpdate(cursors: cursors).encode())
         }
@@ -324,7 +324,7 @@ final class OuterframeHost: SocketToBrowserDelegate {
     // MARK: - Pasteboard
 
     /// Sends a copy selected pasteboard response to the browser.
-    func sendCopySelectedPasteboardResponse(requestID: UUID, items: [OuterContentPasteboardItem]) {
+    func sendCopySelectedPasteboardResponse(requestID: UUID, items: [OuterframeContentPasteboardItem]) {
         Task {
             try? await socket.send(ContentToBrowserMessage.copySelectedPasteboardResponse(
                 requestID: requestID,
