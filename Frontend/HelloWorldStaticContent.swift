@@ -45,15 +45,14 @@ private final class HelloWorldStaticHandler: NSObject, OuterframeHostDelegate {
                                      proxyPassword: arguments.proxy?.password)
             appearance = arguments.appearance ?? NSAppearance.currentDrawing()
 
-            currentSize = CGSize(width: arguments.contentWidth ?? 800,
-                                 height: arguments.contentHeight ?? 600)
+            currentSize = arguments.contentSize ?? CGSize(width: 800, height: 600)
             configureLayersIfNeeded()
             updateLayout()
             updateColors()
             registerRootLayerIfNeeded()
 
-        case .resizeContent(let width, let height):
-            currentSize = CGSize(width: width, height: height)
+        case .resizeContent(let size):
+            currentSize = size
             updateLayout()
 
         case .systemAppearanceUpdate(let appearance):
