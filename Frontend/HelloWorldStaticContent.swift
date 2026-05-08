@@ -59,6 +59,10 @@ private final class HelloWorldStaticHandler: NSObject, OuterframeHostDelegate {
             self.appearance = appearance
             updateColors()
 
+        case .accessibilitySnapshotRequest(let requestID):
+            outerframeHost.sendAccessibilitySnapshotResponse(requestID: requestID,
+                                                             snapshot: accessibilitySnapshot())
+
         case .shutdown:
             retainedSelf = nil
 
@@ -71,7 +75,7 @@ private final class HelloWorldStaticHandler: NSObject, OuterframeHostDelegate {
         retainedSelf = nil
     }
 
-    func outerframeHostAccessibilitySnapshot(_ host: OuterframeHost) -> OuterframeAccessibilitySnapshot? {
+    private func accessibilitySnapshot() -> OuterframeAccessibilitySnapshot? {
         let titleNode = OuterframeAccessibilityNode(identifier: 1,
                                                 role: .staticText,
                                                 frame: titleLayer.frame,
