@@ -77,18 +77,18 @@ private final class HelloWorldStaticHandler: NSObject, OuterframeHostDelegate {
 
     private func accessibilitySnapshot() -> OuterframeAccessibilitySnapshot? {
         let titleNode = OuterframeAccessibilityNode(identifier: 1,
-                                                role: .staticText,
-                                                frame: titleLayer.frame,
-                                                label: titleLayer.string as? String ?? "Hello, world!")
+                                                    role: .staticText,
+                                                    frame: titleLayer.frame,
+                                                    label: titleLayer.string as? String ?? "Hello, world!")
         let subtitleNode = OuterframeAccessibilityNode(identifier: 2,
-                                                   role: .staticText,
-                                                   frame: subtitleLayer.frame,
-                                                   label: subtitleLayer.string as? String ?? "")
+                                                       role: .staticText,
+                                                       frame: subtitleLayer.frame,
+                                                       label: subtitleLayer.string as? String ?? "")
         let rootNode = OuterframeAccessibilityNode(identifier: 0,
-                                               role: .container,
-                                               frame: rootLayer.frame,
-                                               label: "Hello world outerframe app",
-                                               children: [titleNode, subtitleNode])
+                                                   role: .container,
+                                                   frame: rootLayer.frame,
+                                                   label: "Hello world outerframe app",
+                                                   children: [titleNode, subtitleNode])
         return OuterframeAccessibilitySnapshot(rootNodes: [rootNode])
     }
 
